@@ -2,10 +2,33 @@ import React, { useEffect, useRef } from 'react';
 
 interface PendulumCanvasProps {
   jointsCount: number;
+  baseSpeed: number;
 }
 
-const PendulumCanvas: React.FC<PendulumCanvasProps> = ({ jointsCount }) => {
+interface ArmState {
+  angle: number;
+  speed: number;
+  accel: number;
+}
+
+const PendulumCanvas: React.FC<PendulumCanvasProps> = ({ jointsCount, baseSpeed }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const armsRef = useRef<ArmState[]>([]);
+
+  // Initialize or resize the arms array while preserving existing state
+  useEffect(() => {
+    const newArms = Array.from({ length: jointsCount }).map((_, index) => {
+      if (armsRef.current[index]) {
+        return armsRef.current[index];
+      }
+      return {
+        angle: index === 0 ? 0 : Math.PI, // Free arms start hanging down
+        speed: 0,
+        accel: 0
+      };
+    });
+    armsRef.current = newArms;
+  }, [jointsCount]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -14,7 +37,6 @@ const PendulumCanvas: React.FC<PendulumCanvasProps> = ({ jointsCount }) => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Create an offscreen canvas to store the permanent trail
     const trailCanvas = document.createElement('canvas');
     const trailCtx = trailCanvas.getContext('2d');
     if (!trailCtx) return;
@@ -41,55 +63,71 @@ const PendulumCanvas: React.FC<PendulumCanvasProps> = ({ jointsCount }) => {
     window.addEventListener('resize', resizeCanvas);
     resizeCanvas();
 
-    // Re-initialize trail when jointsCount changes so it doesn't draw a line jumping
+    // Clear trail if joints count changed
     trailCtx.clearRect(0, 0, trailCanvas.width, trailCanvas.height);
     prevX = undefined;
     prevY = undefined;
 
-    // Initialize arms
-    const arms = Array.from({ length: jointsCount }).map((_, index) => {
-      const distanceFromTip = jointsCount - 1 - index;
-      const direction = distanceFromTip % 2 === 0 ? 1 : -1;
-      // Start with 0.03 for the tip, and increment slightly for inner joints
-      const speed = direction * (0.03 + distanceFromTip * 0.015);
-      
-      return {
-        angle: 0,
-        speed: speed
-      };
-    });
-
     let animationFrameId: number;
+
+    const g = 0.5; // Gravity
+    const damping = 0.995; // Damping to prevent chaotic explosion
 
     const render = () => {
       const cx = canvas.width / 2;
       const cy = canvas.height / 2;
       
-      // Total max radius
       const totalR = Math.min(canvas.width, canvas.height) * 0.4;
-      // Length per arm (evenly divided)
       const armLength = totalR / jointsCount;
 
-      // Update angles
-      for (let i = 0; i < arms.length; i++) {
-        arms[i].angle += arms[i].speed;
+      let currentPivotAX = 0;
+      let currentPivotAY = 0;
+
+      for (let i = 0; i < armsRef.current.length; i++) {
+        const arm = armsRef.current[i];
+        
+        if (i === 0) {
+          // Base arm is driven by the motor
+          arm.speed = baseSpeed;
+          arm.angle += arm.speed;
+          
+          // Analytic acceleration of the tip of the base arm
+          currentPivotAX = -armLength * arm.speed * arm.speed * Math.sin(arm.angle);
+          currentPivotAY = -armLength * arm.speed * arm.speed * Math.cos(arm.angle);
+        } else {
+          // Free arms feel gravity and the acceleration of their pivot
+          const gravityTorque = (-g / armLength) * Math.sin(arm.angle);
+          const pivotTorque = (currentPivotAX * Math.cos(arm.angle) - currentPivotAY * Math.sin(arm.angle)) / armLength;
+          
+          arm.accel = gravityTorque + pivotTorque;
+          arm.speed += arm.accel;
+          arm.speed *= damping;
+          arm.angle += arm.speed;
+          
+          // Calculate this arm's tip acceleration for the NEXT arm
+          const relAx = -armLength * arm.speed * arm.speed * Math.sin(arm.angle) + armLength * arm.accel * Math.cos(arm.angle);
+          const relAy = -armLength * arm.speed * arm.speed * Math.cos(arm.angle) - armLength * arm.accel * Math.sin(arm.angle);
+          
+          currentPivotAX += relAx;
+          currentPivotAY += relAy;
+        }
       }
 
-      // Find the tip coordinates
+      // Calculate positions
       let tipX = cx;
       let tipY = cy;
-      for (let i = 0; i < arms.length; i++) {
-        tipX += armLength * Math.sin(arms[i].angle);
-        tipY += armLength * Math.cos(arms[i].angle);
+      for (let i = 0; i < armsRef.current.length; i++) {
+        tipX += armLength * Math.sin(armsRef.current[i].angle);
+        tipY += armLength * Math.cos(armsRef.current[i].angle);
       }
 
-      // Draw the new segment of the trail
       if (prevX !== undefined && prevY !== undefined) {
         trailCtx.beginPath();
         trailCtx.moveTo(prevX, prevY);
         trailCtx.lineTo(tipX, tipY);
         trailCtx.strokeStyle = '#ffffff';
-        trailCtx.lineWidth = 2; // Thickness of the trail
+        trailCtx.lineWidth = 2; 
+        trailCtx.lineCap = 'round';
         
         trailCtx.shadowBlur = 5;
         trailCtx.shadowColor = '#ffffff';
@@ -100,51 +138,65 @@ const PendulumCanvas: React.FC<PendulumCanvasProps> = ({ jointsCount }) => {
       prevX = tipX;
       prevY = tipY;
 
-      // Clear the main canvas completely
       ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      // Draw the permanent trail from the offscreen canvas
       ctx.drawImage(trailCanvas, 0, 0);
 
       // Draw arms
       let currentX = cx;
       let currentY = cy;
       
-      // Draw center anchor
+      // Center motor base
       ctx.beginPath();
-      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 14, 0, Math.PI * 2);
       ctx.fillStyle = '#222';
       ctx.fill();
-      ctx.strokeStyle = '#444';
+      ctx.strokeStyle = '#555';
+      ctx.lineWidth = 4;
       ctx.stroke();
+      
+      // Small inner detail
+      ctx.beginPath();
+      ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+      ctx.fillStyle = '#000';
+      ctx.fill();
 
-      for (let i = 0; i < arms.length; i++) {
-        const nextX = currentX + armLength * Math.sin(arms[i].angle);
-        const nextY = currentY + armLength * Math.cos(arms[i].angle);
+      for (let i = 0; i < armsRef.current.length; i++) {
+        const arm = armsRef.current[i];
+        const nextX = currentX + armLength * Math.sin(arm.angle);
+        const nextY = currentY + armLength * Math.cos(arm.angle);
         
-        // Draw line
+        // Draw thick physical arm
         ctx.beginPath();
         ctx.moveTo(currentX, currentY);
         ctx.lineTo(nextX, nextY);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+        ctx.lineWidth = 8;
+        ctx.lineCap = 'round';
         ctx.stroke();
         
         // Draw joint or bob
         ctx.beginPath();
-        if (i === arms.length - 1) {
+        if (i === armsRef.current.length - 1) {
           // Tip bob (white glowing circle)
-          ctx.arc(nextX, nextY, 6, 0, Math.PI * 2);
+          ctx.arc(nextX, nextY, 8, 0, Math.PI * 2);
           ctx.fillStyle = '#ffffff';
-          ctx.shadowBlur = 15;
+          ctx.shadowBlur = 20;
           ctx.shadowColor = '#ffffff';
           ctx.fill();
           ctx.shadowBlur = 0;
         } else {
-          // Inner joint
+          // Metal joint
+          ctx.arc(nextX, nextY, 8, 0, Math.PI * 2);
+          ctx.fillStyle = '#333';
+          ctx.fill();
+          ctx.strokeStyle = '#777';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          // Inner dot
+          ctx.beginPath();
           ctx.arc(nextX, nextY, 3, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+          ctx.fillStyle = '#000';
           ctx.fill();
         }
         
@@ -161,7 +213,7 @@ const PendulumCanvas: React.FC<PendulumCanvasProps> = ({ jointsCount }) => {
       window.removeEventListener('resize', resizeCanvas);
       cancelAnimationFrame(animationFrameId);
     };
-  }, [jointsCount]);
+  }, [jointsCount, baseSpeed]);
 
   return (
     <canvas 
